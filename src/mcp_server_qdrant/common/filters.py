@@ -6,8 +6,21 @@ from mcp_server_qdrant.qdrant import ArbitraryFilter
 from mcp_server_qdrant.settings import METADATA_PATH, FilterableField
 
 
+def _payload_path(field_name: str, metadata_path: str | None) -> str:
+    """
+    Prefix a payload field with the metadata path, unless the metadata lives
+    directly in the payload (flat payloads), in which case the field is used
+    as-is.
+    """
+    if metadata_path:
+        return f"{metadata_path}.{field_name}"
+    return field_name
+
+
 def make_filter(
-    filterable_fields: dict[str, FilterableField], values: dict[str, Any]
+    filterable_fields: dict[str, FilterableField],
+    values: dict[str, Any],
+    metadata_path: str | None = METADATA_PATH,
 ) -> ArbitraryFilter:
     must_conditions = []
     must_not_conditions = []
@@ -24,7 +37,7 @@ def make_filter(
             else:
                 continue
 
-        field_name = f"{METADATA_PATH}.{raw_field_name}"
+        field_name = _payload_path(raw_field_name, metadata_path)
 
         if field.field_type == "keyword":
             if field.condition == "==":
@@ -174,18 +187,20 @@ def make_filter(
 
 def make_indexes(
     filterable_fields: dict[str, FilterableField],
+    metadata_path: str | None = METADATA_PATH,
 ) -> dict[str, models.PayloadSchemaType]:
     indexes = {}
 
     for field_name, field in filterable_fields.items():
+        key = _payload_path(field_name, metadata_path)
         if field.field_type == "keyword":
-            indexes[f"{METADATA_PATH}.{field_name}"] = models.PayloadSchemaType.KEYWORD
+            indexes[key] = models.PayloadSchemaType.KEYWORD
         elif field.field_type == "integer":
-            indexes[f"{METADATA_PATH}.{field_name}"] = models.PayloadSchemaType.INTEGER
+            indexes[key] = models.PayloadSchemaType.INTEGER
         elif field.field_type == "float":
-            indexes[f"{METADATA_PATH}.{field_name}"] = models.PayloadSchemaType.FLOAT
+            indexes[key] = models.PayloadSchemaType.FLOAT
         elif field.field_type == "boolean":
-            indexes[f"{METADATA_PATH}.{field_name}"] = models.PayloadSchemaType.BOOL
+            indexes[key] = models.PayloadSchemaType.BOOL
         else:
             raise ValueError(
                 f"Unsupported field type {field.field_type} for field {field_name}"
