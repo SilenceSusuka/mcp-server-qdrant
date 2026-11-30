@@ -16,6 +16,7 @@ DEFAULT_TOOL_FIND_DESCRIPTION = (
 )
 
 METADATA_PATH = "metadata"
+DOCUMENT_PATH = "document"
 
 
 class ToolSettings(BaseSettings):
@@ -46,6 +47,16 @@ class EmbeddingProviderSettings(BaseSettings):
         default="sentence-transformers/all-MiniLM-L6-v2",
         validation_alias="EMBEDDING_MODEL",
     )
+    # Path to a local directory containing a custom ONNX model (tokenizer.json,
+    # tokenizer_config.json and onnx/model.onnx). When set, the model is
+    # registered with FastEmbed via ``TextEmbedding.add_custom_model`` using
+    # CLS pooling, L2 normalization and the given dimension instead of being
+    # resolved from the built-in model registry.
+    model_path: str | None = Field(
+        default=None, validation_alias="EMBEDDING_MODEL_PATH"
+    )
+    # Dimension of the custom ONNX model. Only used together with ``model_path``.
+    model_dim: int | None = Field(default=None, validation_alias="EMBEDDING_MODEL_DIM")
 
 
 # The conditions that `make_filter` can turn into a Qdrant filter, for each field type.
@@ -108,11 +119,44 @@ class QdrantSettings(BaseSettings):
     search_limit: int = Field(default=10, validation_alias="QDRANT_SEARCH_LIMIT")
     read_only: bool = Field(default=False, validation_alias="QDRANT_READ_ONLY")
 
+    # Name of the dense vector to use in the collection. When set, it overrides
+    # the default name derived from the embedding model (``fast-<model>``).
+    vector_name: str | None = Field(default=None, validation_alias="QDRANT_VECTOR_NAME")
+
+    # Name of the sparse vector (e.g. ``bm25``) and of the FastEmbed sparse model
+    # (e.g. ``Qdrant/bm25``). When the vector name is set, dense and sparse
+    # results are fused with RRF via the Query API. When unset, only dense search
+    # is performed.
+    sparse_vector_name: str | None = Field(
+        default=None, validation_alias="QDRANT_SPARSE_VECTOR_NAME"
+    )
+    sparse_model_name: str | None = Field(
+        default="Qdrant/bm25", validation_alias="QDRANT_SPARSE_MODEL_NAME"
+    )
+
+    # Name of the payload field that holds the text. Everything else in the
+    # payload is returned as metadata. Defaults to the upstream ``document``
+    # field (with metadata nested under ``metadata``).
+    text_field: str = Field(default=DOCUMENT_PATH, validation_alias="QDRANT_TEXT_FIELD")
+
     filterable_fields: list[FilterableField] | None = Field(default=None)
 
     allow_arbitrary_filter: bool = Field(
         default=False, validation_alias="QDRANT_ALLOW_ARBITRARY_FILTER"
     )
+
+    # Bearer token required by the SSE and streamable-http transports. When set,
+    # requests must carry a matching ``Authorization: Bearer <token>`` header.
+    # The stdio transport is unaffected. The token itself is never logged.
+    auth_token: str | None = Field(default=None, validation_alias="MCP_AUTH_TOKEN")
+
+    @property
+    def use_sparse(self) -> bool:
+        return self.sparse_vector_name is not None
+
+    @property
+    def is_flat_payload(self) -> bool:
+        return self.text_field != DOCUMENT_PATH
 
     def filterable_fields_dict(self) -> dict[str, FilterableField]:
         if self.filterable_fields is None:

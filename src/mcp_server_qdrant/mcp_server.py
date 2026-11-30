@@ -90,7 +90,7 @@ class QdrantMCPServer(FastMCP):
         if embedding_provider_settings:
             self.embedding_provider_settings = embedding_provider_settings
             self.embedding_provider = create_embedding_provider(
-                embedding_provider_settings
+                embedding_provider_settings, vector_name=qdrant_settings.vector_name
             )
         else:
             self.embedding_provider_settings = None
@@ -98,13 +98,25 @@ class QdrantMCPServer(FastMCP):
 
         assert self.embedding_provider is not None, "Embedding provider is required"
 
+        # With a flat payload (custom text field), the metadata lives directly in
+        # the payload, so filter keys must not be prefixed with ``metadata.``.
+        metadata_path = None if qdrant_settings.is_flat_payload else "metadata"
+
         self.qdrant_connector = QdrantConnector(
             qdrant_settings.location,
             qdrant_settings.api_key,
             qdrant_settings.collection_name,
             self.embedding_provider,
             qdrant_settings.local_path,
-            make_indexes(qdrant_settings.filterable_fields_dict()),
+            make_indexes(
+                qdrant_settings.filterable_fields_dict(), metadata_path=metadata_path
+            ),
+            text_field=qdrant_settings.text_field,
+            sparse_model=qdrant_settings.sparse_model_name
+            if qdrant_settings.use_sparse
+            else None,
+            sparse_vector_name=qdrant_settings.sparse_vector_name,
+            filterable_fields=qdrant_settings.filterable_fields_dict(),
         )
 
         # Without this, FastMCP reports its own version as the server version.
@@ -131,9 +143,10 @@ class QdrantMCPServer(FastMCP):
         Tell the model that some matches were left out, so it does not treat
         the results as complete.
         """
+        text_field = self.qdrant_settings.text_field
         return (
             f"Note: {skipped} matching point(s) were left out because their payloads "
-            "have no 'document' field. This tool only returns points that store "
+            f"have no '{text_field}' field. This tool only returns points that store "
             "their text in that field."
         )
 
@@ -236,8 +249,11 @@ class QdrantMCPServer(FastMCP):
             self.qdrant_settings.filterable_fields_dict_with_conditions()
         )
 
+        metadata_path = None if self.qdrant_settings.is_flat_payload else "metadata"
         if len(filterable_conditions) > 0:
-            find_foo = wrap_filters(find_foo, filterable_conditions)
+            find_foo = wrap_filters(
+                find_foo, filterable_conditions, metadata_path=metadata_path
+            )
         elif not self.qdrant_settings.allow_arbitrary_filter:
             find_foo = make_partial_function(find_foo, {"query_filter": None})
 

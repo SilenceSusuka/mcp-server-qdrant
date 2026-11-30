@@ -53,6 +53,13 @@ Configuration is done via environment variables. The only command-line argument 
 | `TOOL_FIND_DESCRIPTION`  | Custom description for the find tool                                | See default in [`settings.py`](src/mcp_server_qdrant/settings.py) |
 | `QDRANT_SEARCH_LIMIT`    | Maximum number of results to return from search                     | `10`                                                              |
 | `QDRANT_READ_ONLY`       | Enable read-only mode (disables `qdrant-store` tool)                | `false`                                                           |
+| `QDRANT_VECTOR_NAME`     | Name of the dense vector to use (overrides `fast-<model>`)          | Derived from `EMBEDDING_MODEL`                                    |
+| `QDRANT_SPARSE_VECTOR_NAME` | Name of the sparse vector (enables hybrid RRF search)            | None                                                              |
+| `QDRANT_SPARSE_MODEL_NAME`  | FastEmbed sparse model name for hybrid search                    | `Qdrant/bm25`                                                     |
+| `EMBEDDING_MODEL_PATH`   | Local directory with a custom ONNX model (CLS pooling, L2 norm)     | None                                                              |
+| `EMBEDDING_MODEL_DIM`    | Dimension of the custom ONNX model (required with `EMBEDDING_MODEL_PATH`) | None                                                        |
+| `QDRANT_TEXT_FIELD`      | Payload field holding the text (the rest becomes metadata)          | `document`                                                        |
+| `MCP_AUTH_TOKEN`         | Bearer token required by `sse`/`streamable-http` transports         | None                                                              |
 
 ### FastMCP Environment Variables
 
@@ -533,6 +540,71 @@ content as untrusted, and use `QDRANT_READ_ONLY=true` when the model only needs 
 ### Reporting a vulnerability
 
 See [SECURITY.md](SECURITY.md).
+
+## 中文说明：只读 CVE RAG 检索适配
+
+本仓库新增了一套面向「只读 RAG 检索」的改造，用于对接一个已存在的 Qdrant collection（例如 CVE 漏洞库），只暴露查询工具、不暴露写入工具。所有新增能力都用环境变量配置，默认值与上游行为保持兼容。
+
+### 环境变量
+
+| 变量 | 说明 | 默认值 |
+|------|------|--------|
+| `QDRANT_VECTOR_NAME` | collection 中稠密向量的名字，不再硬编码 `fast-<model>` | 由 `EMBEDDING_MODEL` 推导（`fast-<model>`） |
+| `QDRANT_SPARSE_VECTOR_NAME` | collection 中稀疏向量的名字（如 `bm25`）。设置后启用混合检索 | 未设置（仅稠密检索） |
+| `QDRANT_SPARSE_MODEL_NAME` | fastembed 稀疏模型名，配合混合检索使用 | `Qdrant/bm25` |
+| `EMBEDDING_MODEL_PATH` | 本地自定义 ONNX 模型目录（含 `tokenizer.json`、`tokenizer_config.json`、`onnx/model.onnx`） | 未设置 |
+| `EMBEDDING_MODEL_DIM` | 自定义 ONNX 模型的维度（与 `EMBEDDING_MODEL_PATH` 一起使用时必填） | 未设置 |
+| `QDRANT_TEXT_FIELD` | payload 中存放文本的字段名；其余字段作为元数据返回 | `document` |
+| `MCP_AUTH_TOKEN` | `sse` / `streamable-http` 传输所需的 Bearer 令牌 | 未设置（不鉴权） |
+| `QDRANT_READ_ONLY` | 只读模式（隐藏 `qdrant-store`）。本部署默认开启 | 本部署默认 `true`，上游默认 `false` |
+| `QDRANT_API_KEY` | Qdrant 服务端 API key（沿用上游） | 未设置 |
+
+当 `EMBEDDING_MODEL_PATH` 设置时，会用 fastembed 的 `TextEmbedding.add_custom_model` 注册模型：CLS pooling、L2 归一化（`normalization=True`）、指定维度，查询端从本地目录加载 `onnx/model.onnx`（fp32），无查询前缀，`max_length` 由 `tokenizer_config.json` 决定（bge-m3 为 512）。
+
+### 对接 cve collection 的示例配置
+
+collection 规格：`dense` 稠密向量（1024 维 cosine，BAAI/bge-m3）、`bm25` 稀疏向量（`Qdrant/bm25`，IDF modifier），payload 为扁平字段 `text`、`cve_id`、`severity`、`vendor`、`product`、`kev`、`has_poc` 等（没有 `document`/`metadata` 字段）。
+
+```bash
+QDRANT_URL="http://127.0.0.1:6333" \
+COLLECTION_NAME="cve" \
+QDRANT_VECTOR_NAME="dense" \
+QDRANT_SPARSE_VECTOR_NAME="bm25" \
+QDRANT_SPARSE_MODEL_NAME="Qdrant/bm25" \
+EMBEDDING_MODEL="BAAI/bge-m3" \
+EMBEDDING_MODEL_PATH="${HOME}/llm/bge-m3" \
+EMBEDDING_MODEL_DIM="1024" \
+QDRANT_TEXT_FIELD="text" \
+QDRANT_READ_ONLY="true" \
+uvx mcp-server-qdrant --transport streamable-http
+```
+
+按 payload 过滤（沿用/扩展上游 filterable fields 机制）。由于 payload 是扁平结构，过滤字段直接对应顶层字段（不再加 `metadata.` 前缀）。示例：
+
+```bash
+FILTERABLE_FIELDS='[
+  {"name": "severity", "description": "CVE 严重级别", "field_type": "keyword", "condition": "=="},
+  {"name": "vendor",   "description": "厂商",        "field_type": "keyword", "condition": "=="},
+  {"name": "product",  "description": "产品",        "field_type": "keyword", "condition": "=="},
+  {"name": "kev",      "description": "是否在 KEV 列表", "field_type": "boolean", "condition": "=="},
+  {"name": "has_poc",  "description": "是否有 PoC",  "field_type": "boolean", "condition": "=="},
+  {"name": "cve_id",   "description": "CVE 编号",    "field_type": "keyword", "condition": "=="}
+]'
+```
+
+启用 Bearer 鉴权（HTTP 传输）：
+
+```bash
+MCP_AUTH_TOKEN="<你的令牌>" uvx mcp-server-qdrant --transport streamable-http
+```
+
+客户端需携带 `Authorization: Bearer <你的令牌>` 头；缺失或错误的令牌返回 401，比较使用常量时间，令牌不会写入日志。`stdio` 传输不受影响。
+
+### 安全部署建议
+
+- 建议仅监听 `127.0.0.1`（`FASTMCP_HOST=127.0.0.1`，这是 FastMCP 的默认值），不要直接把端口暴露到公网。
+- 需要对外提供时，经反向代理加 TLS 暴露：例如 Caddy（自动 HTTPS）或 Cloudflare Tunnel，并在代理层做认证/限流。
+- 给 Qdrant 使用只读 API key（`QDRANT_API_KEY`），配合 `QDRANT_READ_ONLY=true`，让 Qdrant 端也拒绝写入。
 
 ## Contributing
 

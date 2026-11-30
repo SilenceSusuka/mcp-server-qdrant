@@ -5,11 +5,13 @@ from typing import Annotated, Callable, Optional
 from pydantic import Field
 
 from mcp_server_qdrant.common.filters import make_filter
-from mcp_server_qdrant.settings import FilterableField
+from mcp_server_qdrant.settings import METADATA_PATH, FilterableField
 
 
 def wrap_filters(
-    original_func: Callable, filterable_fields: dict[str, FilterableField]
+    original_func: Callable,
+    filterable_fields: dict[str, FilterableField],
+    metadata_path: str | None = METADATA_PATH,
 ) -> Callable:
     """
     Wraps the original_func function: replaces `filter` parameter with multiple parameters defined by `filterable_fields`.
@@ -26,7 +28,7 @@ def wrap_filters(
             if field_name in kwargs:
                 filter_values[field_name] = kwargs.pop(field_name)
 
-        query_filter = make_filter(filterable_fields, filter_values)
+        query_filter = make_filter(filterable_fields, filter_values, metadata_path)
 
         return original_func(**kwargs, query_filter=query_filter)
 
